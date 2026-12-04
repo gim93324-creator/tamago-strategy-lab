@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: tamago-strategy-lab
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn app:application --bind 0.0.0.0:$PORT --workers 1 --threads 4 --timeout 180
+    healthCheckPath: /healthz
+    envVars:
+      - key: DART_API_KEY
+        sync: false
+      - key: SEC_CONTACT_EMAIL
+        sync: false
+      - key: FRED_API_KEY
+        sync: false
