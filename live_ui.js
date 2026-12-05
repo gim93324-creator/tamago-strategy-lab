@@ -11,6 +11,14 @@ async function work(fn){if(busy)return;busy=true;e('quickAutoKnn').disabled=true
 function query(){return {market:e('liveMarket').value,start:+e('liveStart').value,end:+e('liveEnd').value,scope:e('liveScope').value};}
 function clearFinancials(){live=null;e('quickTools').hidden=true;e('quickLinkBox').hidden=true;e('quickLinkValue').value='';e('quickToolStatus').textContent='';e('quickAutoKnn').disabled=true;e('quickBody').innerHTML='<div class="card"><p>기업을 검색하면 이곳에 공시 기반 간편 리포트가 열려요.</p></div>';e('liveDetail').hidden=true;e('liveEdit').hidden=true;e('liveImport').disabled=true;}
 function clearChoices(){clearFinancials();companies=[];pendingChoice=null;e('liveChoices').replaceChildren(new Option('검색 결과를 선택하세요',''));}
+e('quickWorkspaceSave').onclick=()=>{
+ if(!live)return;
+ const pair=financialPairs(live.officialRows),last=pair.last;
+ const url=makeReportLink(location.origin,live,new Date().getUTCFullYear());
+ if(!last||!url){e('quickToolStatus').textContent='저장할 공시 리포트가 아직 없어요.';return;}
+ const u=new URL(url), neighbors=autoNeighbors(pair.sorted,last,live.autoLabels);
+ window.dispatchEvent(new CustomEvent('firam:workspace-report',{detail:{path:'api',company:live.name,code:u.searchParams.get('company'),market:live.period.market,from:Number(u.searchParams.get('from')),to:Number(u.searchParams.get('to')),scope:live.period.scope,reference:last.quarter,margin:margin(last),revenue:last.revenue,unit:live.unit,cases:(neighbors.matches||[]).map(x=>({quarter:x.r.quarter,next:x.next.quarter,delta:x.delta}))}}));
+};
 e('liveMarket').onchange=()=>{clearChoices();e('liveScope').disabled=e('liveMarket').value==='US';e('liveQuery').placeholder=e('liveMarket').value==='KR'?'삼성전자 / 005930 / DART 고유번호':'Apple / AAPL / CIK';};
 function publicPreset(params,year){
   const market=params.get('market'), company=(params.get('company')||'').toUpperCase(), scope=params.get('scope');

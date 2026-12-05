@@ -360,7 +360,8 @@ def market_brief(today=None):
         if row['corp_code'] in seen:continue
         seen.add(row['corp_code']);rising.append(row)
         if len(rising)==8:break
-    return {'today':today.isoformat(),'latest_date':latest,'checked_at':now.isoformat(timespec='minutes'),'focus':focus,'headlines':headlines,'earnings':rising,'warnings':warnings}
+    watch_updates=sorted((r for r in items if r['ticker'] and r['priority']>=70),key=lambda r:(r['date'],r['filing']),reverse=True)
+    return {'today':today.isoformat(),'latest_date':latest,'checked_at':now.isoformat(timespec='minutes'),'focus':focus,'headlines':headlines,'earnings':rising,'watch_updates':watch_updates,'warnings':warnings}
 
 def dispatch(path,p):
     if path=='/api/live/brief':return market_brief()

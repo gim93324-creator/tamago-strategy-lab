@@ -4,11 +4,12 @@ from collections import deque, OrderedDict
 from pathlib import Path
 from live import dispatch
 from model import analyze
+from workspace import route as workspace_route
 ROOT = Path(__file__).resolve().parent
-STATIC = {'/':('index.html','text/html; charset=utf-8'), '/index.html':('index.html','text/html; charset=utf-8'), '/live_ui.js':('live_ui.js','text/javascript; charset=utf-8'), '/stock_ui.js':('stock_ui.js','text/javascript; charset=utf-8'), '/demo.csv':('demo.csv','text/csv; charset=utf-8'), '/firam-icon.svg':('firam-icon.svg','image/svg+xml')}
+STATIC = {'/':('index.html','text/html; charset=utf-8'), '/index.html':('index.html','text/html; charset=utf-8'), '/live_ui.js':('live_ui.js','text/javascript; charset=utf-8'), '/stock_ui.js':('stock_ui.js','text/javascript; charset=utf-8'), '/demo.csv':('demo.csv','text/csv; charset=utf-8'), '/firam-icon.svg':('firam-icon.svg','image/svg+xml'), '/workspace_ui.js':('workspace_ui.js','text/javascript; charset=utf-8'), '/workspace_sample.csv':('workspace_sample.csv','text/csv; charset=utf-8')}
 LIVE = {'/api/live/status','/api/live/search','/api/live/financials','/api/live/macro','/api/live/brief'}
-LOCK = threading.Lock(); SLOTS = threading.BoundedSemaphore(2); CACHE = OrderedDict(); EVENTS = {'general':deque(),'financials':deque(),'live':deque()}
-LIMITS = {'general':(180,60), 'financials':(12,3600), 'live':(100,3600)}
+LOCK = threading.Lock(); SLOTS = threading.BoundedSemaphore(2); CACHE = OrderedDict(); EVENTS = {'general':deque(),'financials':deque(),'live':deque(),'workspace':deque()}
+LIMITS = {'general':(180,60), 'financials':(12,3600), 'live':(100,3600), 'workspace':(180,60)}
 
 SITE_NAME = '피램 FIRAM'
 VERIFICATION_TAGS = {'GOOGLE_SITE_VERIFICATION':'google-site-verification',
@@ -47,6 +48,8 @@ def response(start,status,data,typ='application/json; charset=utf-8',extra=()):
 def application(env,start):
     def send(status,data,typ='application/json; charset=utf-8',extra=()): return response(start,status,data,typ,extra)
     path=env.get('PATH_INFO',''); method=env.get('REQUEST_METHOD','GET')
+    if path.startswith('/api/workspace/') or path in ('/workspace/google/start','/workspace/google/callback'):
+        return workspace_route(env,start,response,public_home(),take)
     if method=='GET':
         if path=='/healthz':return send('200 OK',{'ok':True})
         if path=='/robots.txt':
