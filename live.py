@@ -1,13 +1,15 @@
 """Official public filings adapters. No fabricated values; missing facts remain None."""
 import os, re, io, json, time, zipfile, urllib.request, urllib.parse, urllib.error, xml.etree.ElementTree as ET, datetime as dt, statistics, threading
 from functools import lru_cache
+from calendar import monthrange
+from html.parser import HTMLParser
 FIN=['revenue','operating_profit','cash','debt','inventory','cashflow','capex']
 MAC=['gdp','pmi','rate','fx','dram','demand']
 DART='https://opendart.fss.or.kr/api/'
 SEC='https://data.sec.gov/'
 LOCK=threading.Lock(); LAST=0
 
-def get(url, sec=False, limit=100_000_000):
+def get(url, sec=False, limit=100_000_000, timeout=35):
     global LAST
     headers={'User-Agent':'TAMAGO Strategy Lab/2.0'}
     if sec:
@@ -17,7 +19,7 @@ def get(url, sec=False, limit=100_000_000):
     try:
         with LOCK:
             time.sleep(max(0,.25-(time.monotonic()-LAST))); LAST=time.monotonic()
-            with urllib.request.urlopen(urllib.request.Request(url,headers=headers),timeout=35) as r: b=r.read(limit+1)
+            with urllib.request.urlopen(urllib.request.Request(url,headers=headers),timeout=timeout) as r: b=r.read(limit+1)
         if len(b)>limit: raise ValueError('공식 응답 용량 제한 초과')
         return b
     except urllib.error.HTTPError as e: raise ValueError(f'공식 데이터 서버 HTTP {e.code}: 권한·호출 제한 확인') from None
@@ -192,23 +194,86 @@ def financials(market,id,start,end,scope='CFS'):
     if market=='US' and re.fullmatch(r'\d{10}',id):return sec_extract(json.loads(get(SEC+'api/xbrl/companyfacts/CIK'+id+'.json',True)),start,end,id)
     raise ValueError('기업 ID 오류')
 
-def macro(start,end,market):
-    key=os.getenv('FRED_API_KEY','').strip()
-    if not key:raise ValueError('서버에 FRED_API_KEY 설정 필요')
-    start,end=int(start),int(end)
-    if not 1990<=start<=end<=dt.date.today().year or end-start>15:raise ValueError('기간 오류')
-    # US target range upper limit is a policy target, not effective federal funds rate.
-    series={'fx':'DEXKOUS'}
-    if market=='US':series['rate']='DFEDTARU'
+BOK_RATE='https://www.bok.or.kr/portal/singl/baseRate/list.do?menuNo=200643'
+
+class BokRateTable(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.cells=None
+        self.changes={}
+    def handle_starttag(self, tag, attrs):
+        if tag=='tr': self.cells=[]
+        if tag=='td' and self.cells is not None: self.cells.append('')
+    def handle_data(self, data):
+        if self.cells: self.cells[-1]+=data
+    def handle_endtag(self, tag):
+        if tag!='tr' or self.cells is None: return
+        cells=[s.strip() for s in self.cells]
+        self.cells=None
+        if len(cells)!=3 or not re.fullmatch(r'\d{4}',cells[0]): return
+        date=re.fullmatch(r'(\d{1,2})월\s*(\d{1,2})일',cells[1]); value=number(cells[2])
+        if date and value is not None and 0<=value<=50:
+            self.changes[dt.date(int(cells[0]),*map(int,date.groups()))]=value
+
+@lru_cache(maxsize=2)
+def bok_history(day):
+    parser=BokRateTable()
+    parser.feed(get(BOK_RATE,limit=2_000_000,timeout=8).decode('utf-8'))
+    if not parser.changes:raise ValueError('한국은행 기준금리 자료를 확인할 수 없습니다')
+    return sorted(parser.changes.items())
+
+def bok_quarters(start,end,today,changes):
     out={}
-    for f,s in series.items():
-        url='https://api.stlouisfed.org/fred/series/observations?'+urllib.parse.urlencode({'series_id':s,'api_key':key,'file_type':'json','observation_start':f'{start}-01-01','observation_end':f'{end}-12-31','frequency':'q','aggregation_method':'avg'})
-        payload=json.loads(get(url))
-        if 'observations' not in payload: raise ValueError('FRED API 응답 오류')
-        for r in payload['observations']:
-            d=dt.date.fromisoformat(r['date']); q=f'{d.year}-Q{(d.month-1)//3+1}'; v=number(r['value'])
-            if v is not None:out.setdefault(q,{})[f]=v
-    return {'rows':out,'sources':{f:'https://fred.stlouisfed.org/series/'+s for f,s in series.items()}}
+    current=None
+    i=0
+    for year in range(start,end+1):
+        for q in range(1,5):
+            month=3*q
+            first=dt.date(year,month-2,1)
+            last=dt.date(year,month,monthrange(year,month)[1])
+            if last>=today: continue
+            values=[]
+            for day in range((last-first).days+1):
+                date=first+dt.timedelta(days=day)
+                while i<len(changes) and changes[i][0]<=date:
+                    current=changes[i][1];i+=1
+                if current is None: break
+                values.append(current)
+            if len(values)==(last-first).days+1:out[f'{year}-Q{q}']=round(statistics.mean(values),4)
+    return out
+
+def macro(start,end,market):
+    start,end=int(start),int(end); today=dt.date.today()
+    if not 1990<=start<=end<=today.year or end-start>15 or market not in ('KR','US'):raise ValueError('기간 또는 시장 오류')
+    key=os.getenv('FRED_API_KEY','').strip()
+    series={'fx':('DEXKOUS','원/달러 환율')}
+    if market=='US':series['rate']=('DFEDTARU','미국 기준금리 목표 범위 상단')
+    out={}; sources={}; labels={}; warnings=[]
+    if not key:warnings.append('FRED 키가 설정되지 않아 FRED 지표를 건너뛰었습니다.')
+    for f,(s,label) in series.items():
+        if not key:continue
+        try:
+            url='https://api.stlouisfed.org/fred/series/observations?'+urllib.parse.urlencode({'series_id':s,'api_key':key,'file_type':'json','observation_start':f'{start}-01-01','observation_end':f'{end}-12-31','frequency':'q','aggregation_method':'avg'})
+            payload=json.loads(get(url,limit=3_000_000,timeout=8))
+            for r in payload['observations']:
+                d=dt.date.fromisoformat(r['date'])
+                m=((d.month-1)//3+1)*3
+                v=number(r['value'])
+                if v is not None and dt.date(d.year,m,monthrange(d.year,m)[1])<today:
+                    out.setdefault(f'{d.year}-Q{m//3}',{})[f]=v
+            sources[f]='https://fred.stlouisfed.org/series/'+s
+            labels[f]=label
+        except (ValueError, KeyError, TypeError, OSError):
+            warnings.append(f'FRED {label} 자료를 가져오지 못했습니다.')
+    if market=='KR':
+        try:
+            for quarter,v in bok_quarters(start,end,today,bok_history(today.isoformat())).items():
+                out.setdefault(quarter,{})['rate']=v
+            sources['rate']=BOK_RATE
+            labels['rate']='한국은행 기준금리'
+        except (ValueError, TypeError, OSError):
+            warnings.append('한국은행 기준금리 자료를 가져오지 못했습니다.')
+    return {'rows':out,'sources':sources,'labels':labels,'warnings':warnings}
 
 def dispatch(path,p):
     if path=='/api/live/status':return {'dart':bool(os.getenv('DART_API_KEY')),'sec':bool(os.getenv('SEC_CONTACT_EMAIL')),'fred':bool(os.getenv('FRED_API_KEY'))}
