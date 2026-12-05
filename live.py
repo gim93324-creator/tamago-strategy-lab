@@ -310,7 +310,60 @@ def macro(start,end,market):
             warnings.append('한국은행 기준금리 자료를 가져오지 못했습니다.')
     return {'rows':out,'sources':sources,'labels':labels,'warnings':warnings}
 
+MARKET_KST=dt.timezone(dt.timedelta(hours=9))
+HEADLINE_TYPES=[
+    ('위험 공시',100,('회생절차','거래정지','감사의견','상장폐지','부도','횡령','배임','영업정지')),
+    ('실적 변화',85,('손익구조','실적','영업잠정','매출액','손익변동')),
+    ('주요 계약·투자',75,('판매공급계약','공급계약','신규시설투자','시설투자','영업양수','영업양도','합병','분할')),
+    ('자본·주주환원',70,('유상증자','무상증자','전환사채','자기주식','현금현물배당','주주환원')),
+    ('정기 보고',35,('분기보고서','반기보고서','사업보고서')),
+]
+
+def market_items(pages,today):
+    items=[]; seen=set()
+    for data in pages:
+        for r in (data or {}).get('list',[]):
+            filing=str(r.get('rcept_no','')); company=str(r.get('corp_code',''))
+            ticker=str(r.get('stock_code','')).strip(); market=r.get('corp_cls')
+            date=str(r.get('rcept_dt','')); title=str(r.get('report_nm') or '').strip()[:180]
+            name=str(r.get('corp_name') or '').strip()[:90]
+            if filing in seen or not re.fullmatch(r'\d{14}',filing) or not re.fullmatch(r'\d{8}',company) or market not in ('Y','K') or not title or not name:continue
+            try: day=dt.datetime.strptime(date,'%Y%m%d').date()
+            except ValueError: continue
+            if not today-dt.timedelta(days=8)<=day<=today:continue
+            seen.add(filing); words=re.sub(r'[^가-힣A-Za-z0-9]','',title)
+            label, priority=next(((label,score) for label,score,terms in HEADLINE_TYPES if any(t in words for t in terms)),('기타 공시',0))
+            items.append(dict(filing=filing,corp_code=company,ticker=ticker if re.fullmatch(r'\d{6}',ticker) else '',name=name,title=title,market='KOSPI' if market=='Y' else 'KOSDAQ',date=day.isoformat(),category=label,priority=priority))
+    return items
+
+def market_brief(today=None):
+    now=dt.datetime.now(MARKET_KST)
+    today=today or now.date()
+    params=dict(bgn_de=(today-dt.timedelta(days=8)).strftime('%Y%m%d'),end_de=today.strftime('%Y%m%d'),last_reprt_at='Y',sort='date',sort_mth='desc',page_count=100)
+    pages=[]; warnings=[]
+    for cls,label in [('Y','코스피'),('K','코스닥')]:
+        try: pages.append(dart('list.json',corp_cls=cls,**params))
+        except (ValueError, OSError):warnings.append(label+' 공시를 가져오지 못했습니다.')
+    if not pages:raise ValueError('전자공시를 가져오지 못했습니다. 잠시 후 다시 시도하세요.')
+    items=market_items(pages,today)
+    latest=max((r['date'] for r in items if r['priority']>0),default=None)
+    daily=sorted((r for r in items if r['date']==latest and r['priority']>0),key=lambda r:(r['priority'],r['filing']),reverse=True)
+    headlines=sorted(daily,key=lambda r:r['filing'],reverse=True)[:10]
+    focus=[]; picked=set()
+    for row in daily:
+        if row['priority']<70 or row['corp_code'] in picked:continue
+        picked.add(row['corp_code']);focus.append(row)
+        if len(focus)==6:break
+    earnings=sorted((r for r in items if r['category']=='실적 변화'),key=lambda r:(r['date'],r['filing']),reverse=True)
+    rising=[]; seen=set()
+    for row in earnings:
+        if row['corp_code'] in seen:continue
+        seen.add(row['corp_code']);rising.append(row)
+        if len(rising)==8:break
+    return {'today':today.isoformat(),'latest_date':latest,'checked_at':now.isoformat(timespec='minutes'),'focus':focus,'headlines':headlines,'earnings':rising,'warnings':warnings}
+
 def dispatch(path,p):
+    if path=='/api/live/brief':return market_brief()
     if path=='/api/live/status':return {'dart':bool(os.getenv('DART_API_KEY')),'sec':bool(os.getenv('SEC_CONTACT_EMAIL')),'fred':bool(os.getenv('FRED_API_KEY'))}
     if path=='/api/live/search':return {'companies':search(p['market'],p['query'],bool(p.get('history')))}
     if path=='/api/live/financials':return financials(p['market'],str(p['id']),p['start'],p['end'],p.get('scope','CFS'))

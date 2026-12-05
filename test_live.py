@@ -2,7 +2,7 @@ import unittest
 from live import dart_year, sec_extract, DART_TAGS, search
 from unittest.mock import patch
 from datetime import date
-from live import BokRateTable, bok_quarters, macro, production_quarters
+from live import BokRateTable, bok_quarters, macro, production_quarters, market_brief
 class TestLive(unittest.TestCase):
     @patch('live.dart_directory')
     def test_kr_company_search(self, directory):
@@ -61,5 +61,27 @@ class TestLive(unittest.TestCase):
         self.assertEqual(production_quarters(obs,date(2024,7,1),True),{'2024-Q1':10.0})
         rate=[{'date':f'2024-{m:02}-01','value':str(v)} for m,v in [(1,1),(2,-2),(3,4)]]
         self.assertEqual(production_quarters(rate,date(2024,4,1),False),{'2024-Q1':1.0})
+
+    @patch('live.dart')
+    def test_market_brief_weekend_and_focus(self, fetch):
+        def row(number,day,code,ticker,title,market='Y'):
+            return dict(rcept_no=number,rcept_dt=day,corp_code=code,stock_code=ticker,report_nm=title,corp_name='공시 테스트',corp_cls=market)
+        risk=row('20261204000001','20261204','00000001','005930','회생절차개시신청')
+        earnings=row('20261204000002','20261204','00000002','000660','영업(잠정)실적(공정공시)')
+        routine=row('20261204000003','20261204','00000003','000001','분기보고서')
+        unknown=row('20261205000004','20261205','00000004','000002','단순 첨부자료')
+        fetch.side_effect=[{'list':[risk,earnings,routine,unknown,earnings]},ValueError('fixture outage')]
+        result=market_brief(date(2026,12,5))
+        self.assertEqual(result['latest_date'],'2026-12-04')
+        self.assertEqual([r['category'] for r in result['focus']],['위험 공시','실적 변화'])
+        self.assertEqual(len(result['headlines']),3)
+        self.assertEqual(len(result['earnings']),1)
+        self.assertEqual(len(result['warnings']),1)
+        self.assertEqual(fetch.call_args_list[0].kwargs['corp_cls'],'Y')
+
+    @patch('live.dart', side_effect=ValueError('fixture outage'))
+    def test_market_brief_no_invented_data(self, _):
+        with self.assertRaisesRegex(ValueError,'전자공시'):
+            market_brief(date(2026,12,5))
 
 if __name__=='__main__':unittest.main()
