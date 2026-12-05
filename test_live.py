@@ -1,6 +1,8 @@
 import unittest
 from live import dart_year, sec_extract, DART_TAGS, search
 from unittest.mock import patch
+from datetime import date
+from live import BokRateTable, bok_quarters, macro
 class TestLive(unittest.TestCase):
     @patch('live.dart_directory')
     def test_kr_company_search(self, directory):
@@ -33,4 +35,25 @@ class TestLive(unittest.TestCase):
         cf=[obs('2024-01-01','2024-03-31',5e6),obs('2024-01-01','2024-06-30',11e6),obs('2024-01-01','2024-09-30',18e6),obs('2024-01-01','2024-12-31',26e6)]
         j={'entityName':'Fixture','facts':{'us-gaap':{'Revenues':{'units':{'USD':rev}},'NetCashProvidedByUsedInOperatingActivities':{'units':{'USD':cf}}}}}
         r=sec_extract(j,2024,2024,'0000000001')['rows'];self.assertEqual([x['revenue'] for x in r],[10,20,30,40]);self.assertEqual([x['cashflow'] for x in r],[5,6,7,8]);self.assertIsNone(r[0]['inventory'])
+    def test_bok_rates_uses_days_and_skips_open_quarter(self):
+        parser=BokRateTable()
+        parser.feed('<tr><td>2023</td><td>01월 01일</td><td>3.50</td></tr><tr><td>2024</td><td>02월 01일</td><td>2.50</td></tr>')
+        rows=bok_quarters(2024,2024,date(2024,4,1),sorted(parser.changes.items()))
+        self.assertEqual(rows,{'2024-Q1':2.8407})
+
+    @patch.dict('os.environ', {'FRED_API_KEY':''})
+    @patch('live.bok_history',return_value=[(date(2023,1,1),3.5)])
+    def test_bok_available_without_fred_key(self, _):
+        result=macro(2024,2024,'KR')
+        self.assertEqual(result['rows']['2024-Q4'],{'rate':3.5})
+        self.assertIn('bok.or.kr',result['sources']['rate'])
+        self.assertTrue(result['warnings'])
+
+    @patch.dict('os.environ', {'FRED_API_KEY':'fixture'})
+    @patch('live.get',side_effect=[ValueError('provider failed'),b'{"observations":[{"date":"2024-01-01","value":"5.5"}]}'])
+    def test_one_fred_series_error_keeps_the_other(self, _):
+        result=macro(2024,2024,'US')
+        self.assertEqual(result['rows'],{'2024-Q1':{'rate':5.5}})
+        self.assertTrue(result['warnings'])
+
 if __name__=='__main__':unittest.main()
