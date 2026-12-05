@@ -1,6 +1,18 @@
 import unittest
-from live import dart_year, sec_extract, DART_TAGS
+from live import dart_year, sec_extract, DART_TAGS, search
+from unittest.mock import patch
 class TestLive(unittest.TestCase):
+    @patch('live.dart_directory')
+    def test_kr_company_search(self, directory):
+        directory.return_value = [
+            {'id':'00000001','ticker':'','name':'미래에셋대부'},
+            {'id':'00000002','ticker':'006800','name':'미래에셋증권'},
+            {'id':'00000003','ticker':'','name':'006800테스트'},
+        ]
+        self.assertEqual([r['id'] for r in search('KR','미래에셋')], ['00000002','00000001'])
+        self.assertEqual([r['id'] for r in search('KR','006800')], ['00000002'])
+        self.assertEqual([r['id'] for r in search('KR','미래에셋대부')], ['00000001'])
+
     def test_dart(self):
         reports={}
         for q in range(1,5):
