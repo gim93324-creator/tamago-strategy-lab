@@ -1,14 +1,37 @@
 """Small public-beta WSGI gateway. One worker; shared process-local quotas/cache."""
-import json, os, time, threading, logging
+import json, os, time, threading, logging, re
 from collections import deque, OrderedDict
 from pathlib import Path
 from live import dispatch
 from model import analyze
 ROOT = Path(__file__).resolve().parent
-STATIC = {'/':('index.html','text/html; charset=utf-8'), '/index.html':('index.html','text/html; charset=utf-8'), '/live_ui.js':('live_ui.js','text/javascript; charset=utf-8'), '/stock_ui.js':('stock_ui.js','text/javascript; charset=utf-8'), '/demo.csv':('demo.csv','text/csv; charset=utf-8')}
+STATIC = {'/':('index.html','text/html; charset=utf-8'), '/index.html':('index.html','text/html; charset=utf-8'), '/live_ui.js':('live_ui.js','text/javascript; charset=utf-8'), '/stock_ui.js':('stock_ui.js','text/javascript; charset=utf-8'), '/demo.csv':('demo.csv','text/csv; charset=utf-8'), '/firam-icon.svg':('firam-icon.svg','image/svg+xml')}
 LIVE = {'/api/live/status','/api/live/search','/api/live/financials','/api/live/macro','/api/live/brief'}
 LOCK = threading.Lock(); SLOTS = threading.BoundedSemaphore(2); CACHE = OrderedDict(); EVENTS = {'general':deque(),'financials':deque(),'live':deque()}
 LIMITS = {'general':(180,60), 'financials':(12,3600), 'live':(100,3600)}
+
+SITE_NAME = '피램 FIRAM'
+VERIFICATION_TAGS = {'GOOGLE_SITE_VERIFICATION':'google-site-verification',
+                     'NAVER_SITE_VERIFICATION':'naver-site-verification'}
+DNS_LABEL = r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
+
+def public_home():
+    # Render supplies the deployed host; a proxy or client Host must not set the canonical URL.
+    host = os.getenv('RENDER_EXTERNAL_HOSTNAME','').strip().lower()
+    return f'https://{host}/' if len(host)<=253 and re.fullmatch(rf'{DNS_LABEL}(?:\.{DNS_LABEL})+',host) else ''
+
+def search_metadata(home):
+    tags=[]
+    if home:
+        website={'@context':'https://schema.org','@type':'WebSite','url':home,'name':SITE_NAME,
+                 'alternateName':['피램','FIRAM','Financial Indicator Recommendation and Management']}
+        tags.extend((f'<link rel="canonical" href="{home}">',f'<meta property="og:url" content="{home}">',
+                     f'<script type="application/ld+json">{json.dumps(website,ensure_ascii=False)}</script>'))
+    for key, name in VERIFICATION_TAGS.items():
+        token=os.getenv(key,'').strip()
+        if re.fullmatch(r'[A-Za-z0-9_-]{1,256}',token):
+            tags.append(f'<meta name="{name}" content="{token}">')
+    return ''.join(tags).encode('utf-8')
 
 def take(kind):
     with LOCK:
@@ -26,8 +49,20 @@ def application(env,start):
     path=env.get('PATH_INFO',''); method=env.get('REQUEST_METHOD','GET')
     if method=='GET':
         if path=='/healthz':return send('200 OK',{'ok':True})
+        if path=='/robots.txt':
+            home=public_home()
+            body='User-agent: *\nAllow: /\n'+(f'Sitemap: {home}sitemap.xml\n' if home else '')
+            return send('200 OK',body.encode('utf-8'),'text/plain; charset=utf-8')
+        if path=='/sitemap.xml' and (home:=public_home()):
+            body=('<?xml version="1.0" encoding="UTF-8"?>\n'
+                  '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+                  f'<url><loc>{home}</loc></url></urlset>\n')
+            return send('200 OK',body.encode('utf-8'),'application/xml; charset=utf-8')
         if path in STATIC:
-            f,t=STATIC[path]; return send('200 OK',(ROOT/f).read_bytes(),t)
+            f,t=STATIC[path]; body=(ROOT/f).read_bytes()
+            if f=='index.html':
+                body=body.replace(b'<!-- FIRAM_PUBLIC_METADATA -->',search_metadata(public_home()),1)
+            return send('200 OK',body,t)
         return send('404 Not Found',{'error':'페이지 없음'})
     if method!='POST' or path not in LIVE|{'/api/analyze','/api/brief'}:return send('404 Not Found',{'error':'지원하지 않는 요청'})
     host=os.environ.get('RENDER_EXTERNAL_HOSTNAME') or env.get('HTTP_HOST',''); origin=env.get('HTTP_ORIGIN')
