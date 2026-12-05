@@ -57,6 +57,8 @@ def search(market,q,history=False):
     if market=='KR':
         if re.fullmatch(r'\d{8}',q): return [{'id':q,'name':'DART '+q,'ticker':'','market':'KR'}]
         source=dart_directory(day)
+        if re.fullmatch(r'\d{6}',q):
+            return [r for r in source if r['ticker']==q]
     elif market=='US':
         if re.fullmatch(r'\d{1,10}',q): return [{'id':q.zfill(10),'name':'CIK '+q.zfill(10),'ticker':'','market':'US'}]
         source=sec_directory(day)
@@ -72,9 +74,10 @@ def search(market,q,history=False):
         name,ticker=norm(r['name']),norm(r['ticker'])
         if n in name or n==ticker or q==r['id']:
             score=0 if n in (name,ticker) or q==r['id'] else 1 if name.startswith(n) else 2
-            matches.append((score,len(name),r))
+            unlisted=market=='KR' and not ticker
+            matches.append((score,unlisted,len(name),r))
     out=[]; seen=set()
-    for _,__,r in sorted(matches,key=lambda t:(t[0],t[1],t[2]['name'])):
+    for _,__,___,r in sorted(matches,key=lambda t:(t[0],t[1],t[2],t[3]['name'])):
         if r['id'] not in seen: out.append(r);seen.add(r['id'])
         if len(out)>=50:break
     return out
