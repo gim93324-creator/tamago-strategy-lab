@@ -5,8 +5,8 @@ from pathlib import Path
 from live import dispatch
 from model import analyze
 ROOT = Path(__file__).resolve().parent
-STATIC = {'/':('index.html','text/html; charset=utf-8'), '/index.html':('index.html','text/html; charset=utf-8'), '/live_ui.js':('live_ui.js','text/javascript; charset=utf-8'), '/demo.csv':('demo.csv','text/csv; charset=utf-8')}
-LIVE = {'/api/live/status','/api/live/search','/api/live/financials','/api/live/macro'}
+STATIC = {'/':('index.html','text/html; charset=utf-8'), '/index.html':('index.html','text/html; charset=utf-8'), '/live_ui.js':('live_ui.js','text/javascript; charset=utf-8'), '/stock_ui.js':('stock_ui.js','text/javascript; charset=utf-8'), '/demo.csv':('demo.csv','text/csv; charset=utf-8')}
+LIVE = {'/api/live/status','/api/live/search','/api/live/financials','/api/live/macro','/api/live/brief'}
 LOCK = threading.Lock(); SLOTS = threading.BoundedSemaphore(2); CACHE = OrderedDict(); EVENTS = {'general':deque(),'financials':deque(),'live':deque()}
 LIMITS = {'general':(180,60), 'financials':(12,3600), 'live':(100,3600)}
 
@@ -45,8 +45,9 @@ def application(env,start):
             if not isinstance(p.get('rows'),list) or len(p['rows'])>2000 or not 1<=int(p.get('k',5))<=30:raise ValueError('분석 입력 제한: 2000행, K 1~30')
             return send('200 OK',analyze(p['rows'],p['scenario'],p['company'],p.get('k',5),p.get('cutoff')))
         market=p.get('market');
-        if market not in ('KR','US'):raise ValueError('시장 오류')
-        if path.endswith('/search'):
+        if path.endswith('/brief'):p={}
+        elif market not in ('KR','US'):raise ValueError('시장 오류')
+        elif path.endswith('/search'):
             q=p.get('query');
             if not isinstance(q,str) or not 2<=len(q.strip())<=100:raise ValueError('기업명 또는 코드 2~100자')
             p={'market':market,'query':q.strip(),'history':bool(p.get('history'))}
@@ -65,7 +66,7 @@ def application(env,start):
             result=dispatch(path,p); data=json.dumps(result,ensure_ascii=False,allow_nan=False).encode()
             if len(data)<=2_000_000:
                 with LOCK:
-                    ttl=120 if path.endswith('/macro') and result.get('warnings') else 1800
+                    ttl=120 if result.get('warnings') else 600 if path.endswith('/brief') else 1800
                     CACHE[key]=(time.monotonic()+ttl,data);CACHE.move_to_end(key)
                     while len(CACHE)>32: CACHE.popitem(last=False)
             return send('200 OK',data)
