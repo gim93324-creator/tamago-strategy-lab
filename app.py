@@ -65,7 +65,8 @@ def application(env,start):
             result=dispatch(path,p); data=json.dumps(result,ensure_ascii=False,allow_nan=False).encode()
             if len(data)<=2_000_000:
                 with LOCK:
-                    CACHE[key]=(time.monotonic()+1800,data);CACHE.move_to_end(key)
+                    ttl=120 if path.endswith('/macro') and result.get('warnings') else 1800
+                    CACHE[key]=(time.monotonic()+ttl,data);CACHE.move_to_end(key)
                     while len(CACHE)>32: CACHE.popitem(last=False)
             return send('200 OK',data)
         finally:SLOTS.release()
