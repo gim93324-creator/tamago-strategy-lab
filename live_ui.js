@@ -9,9 +9,39 @@ async function api(action,p={}){if(!location.protocol.startsWith('http'))throw E
 function status(s,err=false){e('liveStatus').textContent=s;e('liveStatus').className=err?'err':'caption';}
 async function work(fn){if(busy)return;busy=true;e('quickAutoKnn').disabled=true;box.querySelectorAll('button').forEach(b=>b.disabled=true);try{await fn()}catch(err){status(err.message,true)}finally{busy=false;box.querySelectorAll('button').forEach(b=>b.disabled=false);e('liveImport').disabled=!live||live.rows.filter(complete).length<6;e('quickAutoKnn').disabled=!live;}}
 function query(){return {market:e('liveMarket').value,start:+e('liveStart').value,end:+e('liveEnd').value,scope:e('liveScope').value};}
-function clearFinancials(){live=null;e('quickAutoKnn').disabled=true;e('quickBody').innerHTML='<div class="card"><p>기업을 검색하면 이곳에 공시 기반 간편 리포트가 열려요.</p></div>';e('liveDetail').hidden=true;e('liveEdit').hidden=true;e('liveImport').disabled=true;}
+function clearFinancials(){live=null;e('quickTools').hidden=true;e('quickLinkBox').hidden=true;e('quickLinkValue').value='';e('quickToolStatus').textContent='';e('quickAutoKnn').disabled=true;e('quickBody').innerHTML='<div class="card"><p>기업을 검색하면 이곳에 공시 기반 간편 리포트가 열려요.</p></div>';e('liveDetail').hidden=true;e('liveEdit').hidden=true;e('liveImport').disabled=true;}
 function clearChoices(){clearFinancials();companies=[];pendingChoice=null;e('liveChoices').replaceChildren(new Option('검색 결과를 선택하세요',''));}
 e('liveMarket').onchange=()=>{clearChoices();e('liveScope').disabled=e('liveMarket').value==='US';e('liveQuery').placeholder=e('liveMarket').value==='KR'?'삼성전자 / 005930 / DART 고유번호':'Apple / AAPL / CIK';};
+function publicPreset(params,year){
+  const market=params.get('market'), company=(params.get('company')||'').toUpperCase(), scope=params.get('scope');
+  const y1=params.get('from')||'',y2=params.get('to')||'';
+  if(!/^\d{4}$/.test(y1)||!/^\d{4}$/.test(y2))return null;
+  if(market==='KR'&&!/^\d{6}$|^\d{8}$/.test(company))return null;
+  if(market==='US'&&!/^(?:\d{1,10}|[A-Z][A-Z0-9.-]{0,11})$/.test(company))return null;
+  if(!['KR','US'].includes(market)||Number(y1)<1990||Number(y2)>year||Number(y2)<Number(y1)||Number(y2)-Number(y1)+1>(market==='KR'?6:16))return null;
+  if(market==='KR'&&!['CFS','OFS'].includes(scope))return null;
+  return {market,company,start:y1,end:y2,scope:market==='KR'?scope:'CFS'};
+}
+function makeReportLink(origin,data,year){
+  if(!data?.period||!data?.company)return '';
+  const q=data.period,c=data.company;
+  const preferred=q.market==='KR'&&(c.ticker||'').match(/^\d{6}$/)?c.ticker:c.id||c.ticker;
+  const params=new URLSearchParams({company:preferred||'',market:q.market,from:String(q.start),to:String(q.end),scope:q.scope||'CFS'});
+  if(!publicPreset(params,year))return '';
+  return new URL('/?'+params.toString()+'#search',origin).href;
+}
+function applySharedPreset(){
+  if(location.hash!=='#search')return false;
+  const q=publicPreset(new URLSearchParams(location.search),new Date().getUTCFullYear());
+  if(!q)return false;
+  e('liveMarket').value=q.market;
+  e('liveMarket').onchange();
+  e('liveQuery').value=q.company;
+  e('liveStart').value=q.start;e('liveEnd').value=q.end;e('liveScope').value=q.scope;
+  e('reportPresetNotice').textContent=`공유된 조회 조건: ${q.company} · ${q.start}~${q.end}년. ‘기업 검색하고 간편 리포트 보기’를 누르면 다시 조회해요.`;
+  e('reportPresetNotice').hidden=false;
+  return true;
+}
 const normalized=s=>String(s??'').toLowerCase().replace(/[^\p{L}\p{N}]/gu,'');
 async function findCompanies(q,term){
   status('공식 기업 목록 검색 중…');
@@ -203,7 +233,7 @@ function neighborMarkup(sorted,last){
   const rows=result.matches?.map(({r,next,delta})=>`<tr><td>${esc(r.quarter)}</td><td>${esc(next.quarter)}</td><td>${esc(toPercent(margin(r)))}</td><td>${esc(toPercent(margin(next)))}</td><td>${esc(signed(delta,'%p'))}</td><td>${next.source?safeLink(next.source,'실적 공시'):'—'}</td></tr>`).join('')||'';
   const similar=result.matches?comparisonBars(result.matches)+qTable(['유사 분기','다음 분기','당시 영업이익률','다음 영업이익률','변화','근거'],rows)+`<p class="caption">비교 후보 ${result.total}개. 사용 지표: ${result.metrics.map(x=>esc(x.label)).join(' · ')}. 모든 후보와 기준 분기에 공통으로 확인된 값만 사용했어요.</p>`:'<p>'+esc(result.reason)+'</p>';
   const strategyCount=strategy.scored.filter(s=>s.score!==null).length;
-  const memo=`<p><strong>검토 안건:</strong> ${esc(live.name)}의 ${esc(last.quarter)} 재무 흐름과 과거 사례를 검토합니다.</p><ul><li><strong>관측:</strong> ${result.matches?esc(`유사 ${result.matches.length}개 사례의 후속 영업이익률 변화 평균 ${signed(result.average,'%p')}.`):'비교 표본 부족.'}</li><li><strong>검증:</strong> ${validation.checks.length?esc(`시간순 ${validation.checks.length}회, 절대오차 평균 ${display(validation.mae)}%p (변화 없음 기준 ${display(validation.naive)}%p).`):'시간순 검증 자료 부족.'}</li><li><strong>판단 보류:</strong> ${strategyCount?'점수와 근거는 참고 자료입니다. 실제 전략의 효과는 따로 확인하세요.':'전략명과 근거가 입력된 사례가 충분하지 않아 점수를 매기지 않았습니다.'}</li><li><strong>확인할 것:</strong> 회사 공시에서 수익성 변화가 일회성인지 확인하고, 중요한 결정은 현금흐름과 공급·수요 가정을 따로 점검하세요.</li></ul>`;
+  const memo=`<p><strong>검토 안건:</strong> ${esc(live.name)}의 ${esc(last.quarter)} 재무 흐름과 과거 사례를 검토합니다.</p><ul><li><strong>관측:</strong> ${result.matches?esc(`유사 ${result.matches.length}개 사례의 후속 영업이익률 변화 평균 ${signed(result.average,'%p')}.`):'비교 표본 부족.'}</li><li><strong>검증:</strong> ${validation.checks.length?esc(`시간순 ${validation.checks.length}회, 절대오차 평균 ${display(validation.mae)}%p (변화 없음 기준 ${display(validation.naive)}%p).`):'시간순 검증 자료 부족.'}</li><li class="q-exclude-print"><strong>판단 보류:</strong> ${strategyCount?'점수와 근거는 참고 자료입니다. 실제 전략의 효과는 따로 확인하세요.':'전략명과 근거가 입력된 사례가 충분하지 않아 점수를 매기지 않았습니다.'}</li><li><strong>확인할 것:</strong> 회사 공시에서 수익성 변화가 일회성인지 확인하고, 중요한 결정은 현금흐름과 공급·수요 가정을 따로 점검하세요.</li></ul>`;
   return `<div id="quickNeighbors" tabindex="-1"><nav class="quick-report-nav" aria-label="자동 KNN 리포트 목차"><button type="button" data-quick-section="quickStrategy">전략 리포트</button><button type="button" data-quick-section="quickScores">추천 점수</button><button type="button" data-quick-section="quickSimilar">유사 분기</button><button type="button" data-quick-section="quickScenarios">가정 비교</button><button type="button" data-quick-section="quickValidation">시간순 검증</button><button type="button" data-quick-section="quickMemo">검토 메모</button></nav>${qCard('quickStrategy','01','전략 리포트',summary+growthSnapshot(result.matches))}${qCard('quickScores','02','전략별 추천 점수',strategy.html)}${qCard('quickSimilar','03','유사 분기',similar)}${qCard('quickScenarios','04','가정 비교',scenarioCards(sorted,last,result))}${qCard('quickValidation','05','시간순 검증',validationCards(validation))}${qCard('quickMemo','06','이사회 검토 메모',memo)}</div>`;
 }
 function quickReport(showNeighbors=false,jump=false){
@@ -220,7 +250,9 @@ function quickReport(showNeighbors=false,jump=false){
   const rateLabel=live.period.market==='KR'?'한국 기준금리':'미국 기준금리 상단';
   const notes=live.autoWarnings.map(esc).join(' ');
   const neighbors=showNeighbors?neighborMarkup(sorted,last):'';
-  e('quickBody').innerHTML=`<div class="card quick-summary"><div class="eyebrow">${badges}</div><h2>${esc(live.name)}</h2><div class="statgrid"><div class="stat">${chartIcon('sales')}<small>최근 분기 매출</small><strong>${esc(display(last.revenue))}</strong><small>전년 같은 분기: ${esc(signed(revenueChange,'%'))}</small></div><div class="stat">${chartIcon('margin')}<small>영업이익률</small><strong>${esc(toPercent(margin(last)))}</strong><small>전년 같은 분기: ${esc(signed(marginChange,'%p'))}</small></div><div class="stat">${chartIcon('cash')}<small>영업현금흐름</small><strong>${esc(display(last.cashflow))}</strong><small>${unit}</small></div></div><p class="caption">전년 같은 분기와 직접 비교합니다. 임의로 0을 넣거나 빠진 분기를 추정하지 않습니다.</p></div><div class="q-trends">${trendChart(sorted,'분기 매출',r=>r.revenue,live.unit,'sales')}${trendChart(sorted,'영업이익률',margin,'%','margin')}</div>${neighbors}<div class="card"><h2>분기별 추세</h2><p class="caption">재무: ${unit} · 경제지표: 확보한 분기 평균만 표시. —는 자료 없음입니다.</p><div class="scroll"><table class="quick-trend"><thead><tr><th scope="col">분기</th><th scope="col">매출</th><th scope="col">영업이익</th><th scope="col">영업이익률</th><th scope="col">영업현금흐름</th><th scope="col">원/달러 환율</th><th scope="col">${rateLabel}</th><th scope="col">제조업 생산 증가율</th><th scope="col">원문</th></tr></thead><tbody>${sorted.map(r=>`<tr><td>${esc(r.quarter)}</td><td>${esc(display(r.revenue))}</td><td>${esc(display(r.operating_profit))}</td><td>${esc(toPercent(margin(r)))}</td><td>${esc(display(r.cashflow))}</td><td>${esc(fmtMacro(r,'fx'))}</td><td>${esc(fmtMacro(r,'rate'))}</td><td>${esc(fmtMacro(r,'production_yoy'))}</td><td>${r.source?safeLink(r.source,'재무 공시'):'—'}</td></tr>`).join('')}</tbody></table></div><p class="caption">${sourceLinks?'경제지표 출처: '+sourceLinks:'자동으로 확보한 경제지표 출처가 없습니다.'} ${notes}</p><p class="caption">PMI·DRAM 등 확인되지 않은 지표는 이 리포트에 넣지 않습니다. 제조업 생산은 전년 같은 달 대비 증가율의 분기 평균입니다. 세부 공시와 수동 편집은 기업 검색 화면에서 열 수 있습니다.</p></div>`;
+  e('quickBody').innerHTML=`<div class="card quick-summary"><div class="eyebrow">${badges}</div><h2>${esc(live.name)}</h2><div class="statgrid"><div class="stat">${chartIcon('sales')}<small>최근 분기 매출</small><strong>${esc(display(last.revenue))}</strong><small>전년 같은 분기: ${esc(signed(revenueChange,'%'))}</small></div><div class="stat">${chartIcon('margin')}<small>영업이익률</small><strong>${esc(toPercent(margin(last)))}</strong><small>전년 같은 분기: ${esc(signed(marginChange,'%p'))}</small></div><div class="stat">${chartIcon('cash')}<small>영업현금흐름</small><strong>${esc(display(last.cashflow))}</strong><small>${unit}</small></div></div><p class="caption">전년 같은 분기와 직접 비교합니다. 임의로 0을 넣거나 빠진 분기를 추정하지 않습니다.</p><p class="caption q-print-only">TAMAGO Strategy Lab · 공시 기준 ${badges} · 수동 입력 전략과 점수는 인쇄본에 포함되지 않습니다.</p></div><div class="q-trends">${trendChart(sorted,'분기 매출',r=>r.revenue,live.unit,'sales')}${trendChart(sorted,'영업이익률',margin,'%','margin')}</div>${neighbors}<div class="card"><h2>분기별 추세</h2><p class="caption">재무: ${unit} · 경제지표: 확보한 분기 평균만 표시. —는 자료 없음입니다.</p><div class="scroll"><table class="quick-trend"><thead><tr><th scope="col">분기</th><th scope="col">매출</th><th scope="col">영업이익</th><th scope="col">영업이익률</th><th scope="col">영업현금흐름</th><th scope="col">원/달러 환율</th><th scope="col">${rateLabel}</th><th scope="col">제조업 생산 증가율</th><th scope="col">원문</th></tr></thead><tbody>${sorted.map(r=>`<tr><td>${esc(r.quarter)}</td><td>${esc(display(r.revenue))}</td><td>${esc(display(r.operating_profit))}</td><td>${esc(toPercent(margin(r)))}</td><td>${esc(display(r.cashflow))}</td><td>${esc(fmtMacro(r,'fx'))}</td><td>${esc(fmtMacro(r,'rate'))}</td><td>${esc(fmtMacro(r,'production_yoy'))}</td><td>${r.source?safeLink(r.source,'재무 공시'):'—'}</td></tr>`).join('')}</tbody></table></div><p class="caption">${sourceLinks?'경제지표 출처: '+sourceLinks:'자동으로 확보한 경제지표 출처가 없습니다.'} ${notes}</p><p class="caption">PMI·DRAM 등 확인되지 않은 지표는 이 리포트에 넣지 않습니다. 제조업 생산은 전년 같은 달 대비 증가율의 분기 평균입니다. 세부 공시와 수동 편집은 기업 검색 화면에서 열 수 있습니다.</p></div>`;
+  e('quickTools').hidden=false;
+  e('quickShare').disabled=!makeReportLink(location.origin,live,new Date().getUTCFullYear());
   e('quickBody').querySelectorAll('[data-quick-section]').forEach(button=>{button.onclick=()=>{const section=e(button.dataset.quickSection);section.setAttribute('tabindex','-1');section.focus({preventScroll:true});section.scrollIntoView({block:'start'});};});
   window.dispatchEvent(new CustomEvent('tamago:quick-report'));
   if(jump){e('quickNeighbors').focus({preventScroll:true});e('quickNeighbors').scrollIntoView({block:'start'});}
@@ -267,7 +299,28 @@ e('liveCsv').onclick=()=>{if(!live||!live.rows.length){status('저장할 데이�
 e('liveImport').onclick=()=>{try{if(!live)throw Error('기업 조회 필요');let a=live.rows.filter(complete).map(r=>({...r,source:[r.source,'전략: '+r.strategy_source,'경제: '+r.macro_source,r.user_reviewed?'사용자 검토·수정':''].filter(Boolean).join(' | '),unit:live.unit}));let data=prepare(a), k=+$('k').value;if(data.filter(r=>r.delta!==null).length<k)throw Error(`다음 분기 성과까지 확인된 연속 사례 ${k}개 이상 필요. 빈 지표·전략·출처를 검토하세요.`);dataset(a,false);e('mode').textContent='공식 공시 + 사용자 검토 데이터';e('dataInfo').textContent=`${a.length}개 완성 분기 · ${live.unit} · 전략 및 경제지표는 사용자 검토`;e('financialUnit').textContent=live.unit+' · 분기';status('KNN 분석에 연결했습니다. 불완전 분기는 제외됩니다.');e('company').scrollIntoView({block:'center'});}catch(err){status(err.message,true)}};
 e('reset').addEventListener('click',()=>{e('financialUnit').textContent='억원 · 분기'});
 e('file').addEventListener('change',()=>{e('financialUnit').textContent='업로드 단위 확인'});
+e('quickShare').onclick=async()=>{
+  const link=makeReportLink(location.origin,live,new Date().getUTCFullYear());
+  if(!link)return;
+  const msg=e('quickToolStatus');
+  try{
+    await navigator.clipboard.writeText(link);
+    e('quickLinkBox').hidden=true;msg.textContent='조회 조건 링크를 복사했어요.';
+  }catch{
+    const field=e('quickLinkValue');
+    e('quickLinkBox').hidden=false;field.value=link;field.focus();field.select();
+    msg.textContent='자동 복사가 안 되어 링크를 표시했어요. 선택된 주소를 복사하세요.';
+  }
+};
+e('quickPrint').onclick=()=>{
+  if(!live)return;
+  const body=document.body;
+  body.classList.add('q-report-print');
+  window.addEventListener('afterprint',()=>body.classList.remove('q-report-print'),{once:true});
+  window.print();
+};
 const lastYear=new Date().getUTCFullYear()-1;
 e('liveStart').value=String(lastYear-1);e('liveEnd').value=String(lastYear);
+applySharedPreset();
 api('status').then(j=>!busy&&!live&&status(`공식 API 설정: OpenDART ${j.dart?'설정됨':'키 필요'} · SEC ${j.sec?'연락 이메일 설정됨':'이메일 필요'} · FRED ${j.fred?'설정됨':'선택 키 필요'}`)).catch(err=>status(err.message,true));
 })();
