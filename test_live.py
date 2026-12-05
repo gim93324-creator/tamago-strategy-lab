@@ -2,7 +2,7 @@ import unittest
 from live import dart_year, sec_extract, DART_TAGS, search
 from unittest.mock import patch
 from datetime import date
-from live import BokRateTable, bok_quarters, macro
+from live import BokRateTable, bok_quarters, macro, production_quarters
 class TestLive(unittest.TestCase):
     @patch('live.dart_directory')
     def test_kr_company_search(self, directory):
@@ -50,10 +50,16 @@ class TestLive(unittest.TestCase):
         self.assertTrue(result['warnings'])
 
     @patch.dict('os.environ', {'FRED_API_KEY':'fixture'})
-    @patch('live.get',side_effect=[ValueError('provider failed'),b'{"observations":[{"date":"2024-01-01","value":"5.5"}]}'])
+    @patch('live.get',side_effect=[ValueError('provider failed'),b'{"observations":[{"date":"2024-01-01","value":"5.5"}]}',b'{"observations":[]}'])
     def test_one_fred_series_error_keeps_the_other(self, _):
         result=macro(2024,2024,'US')
         self.assertEqual(result['rows'],{'2024-Q1':{'rate':5.5}})
         self.assertTrue(result['warnings'])
+
+    def test_production_needs_full_quarter_and_uses_same_month(self):
+        obs=[{'date':f'{year}-{month:02}-01','value':str(value)} for year,value in [(2023,100),(2024,110)] for month in (1,2,3,4,5)]
+        self.assertEqual(production_quarters(obs,date(2024,7,1),True),{'2024-Q1':10.0})
+        rate=[{'date':f'2024-{m:02}-01','value':str(v)} for m,v in [(1,1),(2,-2),(3,4)]]
+        self.assertEqual(production_quarters(rate,date(2024,4,1),False),{'2024-Q1':1.0})
 
 if __name__=='__main__':unittest.main()

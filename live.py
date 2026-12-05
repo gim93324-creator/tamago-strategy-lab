@@ -242,6 +242,27 @@ def bok_quarters(start,end,today,changes):
             if len(values)==(last-first).days+1:out[f'{year}-Q{q}']=round(statistics.mean(values),4)
     return out
 
+FRED_PRODUCTION={
+    'KR':('KORPRMNTO01GYSAM','한국 제조업 생산 증가율 (OECD / FRED)'),
+    'US':('IPMAN','미국 제조업 생산 증가율 (연준 / FRED)'),
+}
+
+def production_quarters(observations,today,needs_yoy):
+    monthly={}
+    for r in observations:
+        d=dt.date.fromisoformat(r['date']); v=number(r['value'])
+        if v is not None:monthly[d.year,d.month]=v
+    groups={}
+    for (y,m),v in sorted(monthly.items()):
+        q=(m-1)//3+1
+        if dt.date(y,q*3,monthrange(y,q*3)[1])>=today:continue
+        if needs_yoy:
+            prev=monthly.get((y-1,m))
+            if prev is None or prev<=0:continue
+            v=100*(v/prev-1)
+        groups.setdefault(f'{y}-Q{q}',[]).append(v)
+    return {q:round(statistics.mean(values),4) for q,values in groups.items() if len(values)==3}
+
 def macro(start,end,market):
     start,end=int(start),int(end); today=dt.date.today()
     if not 1990<=start<=end<=today.year or end-start>15 or market not in ('KR','US'):raise ValueError('기간 또는 시장 오류')
@@ -265,6 +286,20 @@ def macro(start,end,market):
             labels[f]=label
         except (ValueError, KeyError, TypeError, OSError):
             warnings.append(f'FRED {label} 자료를 가져오지 못했습니다.')
+    if key:
+        s,label=FRED_PRODUCTION[market]
+        try:
+            url='https://api.stlouisfed.org/fred/series/observations?'+urllib.parse.urlencode({'series_id':s,'api_key':key,'file_type':'json','observation_start':f'{start-1 if market=="US" else start}-01-01','observation_end':f'{end}-12-31'})
+            payload=json.loads(get(url,limit=3_000_000,timeout=8))
+            data=production_quarters(payload['observations'],today,market=='US')
+            for quarter,v in data.items():
+                if start<=int(quarter[:4])<=end:out.setdefault(quarter,{})['production_yoy']=v
+            if data:
+                sources['production_yoy']='https://fred.stlouisfed.org/series/'+s
+                labels['production_yoy']=label
+            else:warnings.append(f'{label}의 완결된 분기 수치가 없습니다.')
+        except (ValueError, KeyError, TypeError, OSError):
+            warnings.append(f'{label} 자료를 가져오지 못했습니다.')
     if market=='KR':
         try:
             for quarter,v in bok_quarters(start,end,today,bok_history(today.isoformat())).items():
